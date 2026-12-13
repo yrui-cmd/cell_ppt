@@ -32,7 +32,7 @@ LABELS = {
     "expired": "订单已过期",
 }
 TERMINAL = {"completed", "failed", "cancelled", "expired"}
-PANEL_VERSION = 9
+PANEL_VERSION = 10
 PANEL_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})/([0-9a-f]{48})/")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -113,9 +113,9 @@ def zip_snapshot(root, order, now=None):
             receipt = _bound_record(root, order, "return-ready.json")
             if not _ready_receipt(receipt) or (progress and status != "completed"):
                 return view
-            note = ("请回到原对话发送“查看成品”。"
-                    if receiver.get("wake_state") in ("uncertain", "unavailable")
-                    else "请回到原对话查看成品。")
+            note = ("请回到原对话查看成品。"
+                    if receiver.get("wake_state") in ("sent", "acknowledged")
+                    else "可回到原对话发送“查看成品”。")
             return dict(view, status="completed", label="PPT 和 Word 已核验并保存", percent=100,
                         terminal=True, updating=False, note=note)
         if status in ("failed", "expired", "cancelled"):
@@ -237,7 +237,7 @@ def live_zip_status(root, order, now=None):
     percent = view["percent"] if known else None
     action = {
         "queued": "正在排队",
-        "processing": "服务器正在制作 PPT",
+        "processing": "正在制作 PPT",
         "receiving": "正在接收并核对成品",
         "completed": "PPT 和讲稿已保存",
         "failed": "制作失败",

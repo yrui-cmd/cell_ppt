@@ -36,7 +36,7 @@ class LiveProgressTests(TestCase):
             self.assertFalse(view["has_percent"])
             self.assertFalse(set(view).intersection({"estimate_seconds", "remaining_seconds", "elapsed_seconds"}))
         short = self.poll("processing", progress_percent=42)
-        self.assertEqual(short["label"], "第 6 步 · 服务器正在制作 PPT")
+        self.assertEqual(short["label"], "第 6 步 · 正在制作 PPT")
         self.assertEqual(short["percent"], 42)
         self.assertNotIn("never-echo", json.dumps(short))
         self.assertEqual(self.poll("processing", progress_percent=20)["percent"], 42)
@@ -73,12 +73,25 @@ class LiveProgressTests(TestCase):
                 result = self.open_panel()
                 self.assertEqual(result["step"], 6)
                 self.assertTrue(result["receiver_active"])
+                self.assertEqual(result["next_action"], "end_turn")
             start.assert_called_once()
             submit.assert_not_called()
+
+    def test_already_ready_directs_delivery_without_polling(self):
+        self.poll("completed")
+        calls = len(self.job.session.calls)
+        self.assertEqual(self.open_panel()["next_action"], "deliver")
+        self.assertEqual(len(self.job.session.calls), calls)
+
+    def test_failed_start_never_promises_a_background_receiver(self):
+        with patch.object(client, "launch"), patch.object(client, "running", return_value=False):
+            self.assertEqual(self.open_panel()["next_action"], "report")
+        self.assertFalse(self.job.session.calls)
 
     def test_stop_prevents_automatic_restart(self):
         self.job.call("stop")
         current = self.open_panel()
         self.assertFalse(current["receiver_active"])
+        self.assertEqual(current["next_action"], "report")
         self.assertEqual(current["status"], "stopped")
         self.assertFalse(self.job.session.calls)

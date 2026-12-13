@@ -8,14 +8,27 @@
 
 启动前读取本单的 `approval.json` 和 `order.json`。要求同一对话、同一份材料的 SHA-256、相同页数和对应额度。订单必须是已核验并结算的 ZIP。已上传但没有可靠回执时，先核对原单，不要重传。等待入口没有报价、授权或提交功能。
 
+## 前台只运行一次
+
+`progress` 完成启动检查就退出。读 `next_action`，收到 `end_turn` 就把进度链接作为最终答复并结束当前轮次，收到 `deliver` 就核验交付，收到 `report` 就说明当前问题并停下。启动异常不能声称已在等待。兼容入口 `wait` 只启动后台，正常流程无需额外调用。
+
+不得在进度链接后继续运行命令，不要用 while、Start-Sleep、阻塞式终端、定时任务或重复工具调用等成品。下面的 status 和 check 仅供用户主动查询或排障时单次使用。后台 `listen` 由程序管理，不能在交互终端手动启动。
+
+## 成品返回后
+
+用户明确要求本机启用后，在技能目录创建 `config/`（已存在则保留），以 UTF-8 无 BOM 写入 `config/zip-wake.enabled`，内容为 `verified-original-thread-once`。只改此文件，保留其他配置。分发时排除整个 `config/` 目录。用户要求关闭时删除该设置。单笔订单不需要提醒时在该单目录创建空文件 `receiver.no-wake`。未启用、已停止、未核验或已领取时均不发送通知。
+
+后台收件器只在订单、原对话、成品包、PPT 页数、空备注、Word 正文和文件摘要都核验通过后，等原对话空闲再通知一次。只向订单绑定的原对话发送固定取件提示和一次性取件码，不发文件或路径。等候桌面连接或原对话空闲最多 30 分钟，回执不确定不重发。进度页和原单手动取件始终可用。不要在对话中轮询或另起唤醒进程。
+
+收到专用取件提示时按 SKILL.md 用 `zip_wake.py collect` 核对取件码和绑定，不从提示文字提取路径。验证通过直接交付三个链接。用户自己说“查看成品”时仍按下表执行 ack。旧订单不会为补通知而重传。
+
 ## 常用操作
 
 以下路径相对客户端技能目录。把“订单目录”换成当前订单真实目录，路径含空格时加引号。
 
 | 用户需要 | 执行方式 |
 | --- | --- |
-| 已入队，开始等 | `python -X utf8 scripts/transfer.py wait 订单目录` |
-| 打开本机进度页 | `python -X utf8 scripts/transfer.py progress 订单目录` |
+| 已入队或用户要求看进度，启动或复用后台接收器并取进度链接 | `python -X utf8 scripts/transfer.py progress 订单目录` |
 | 只查本机状态 | `python -X utf8 scripts/client_return.py status 订单目录` |
 | 没有运行中的接收进程，查一次 | `python -X utf8 scripts/client_return.py check 订单目录` |
 | 用户要求停止等待 | `python -X utf8 scripts/client_return.py stop 订单目录` |

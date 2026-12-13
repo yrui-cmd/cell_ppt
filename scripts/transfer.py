@@ -319,11 +319,20 @@ def main():
             try:
                 from progress_panel import live_zip_status, load_order, start
                 # Only the receiver contacts the service. Reuse its lock and pause rules.
-                state = dispatch("start", args.root, args.thread_id)
+                dispatch("start", args.root, args.thread_id)
                 url = start(args.root, thread_id=args.thread_id)
+                # Take one local snapshot after the panel starts. The receiver may
+                # have finished in the meantime. Never poll here or wait for a job.
                 view = live_zip_status(args.root, load_order(args.root))
+                state = dispatch("status", args.root, args.thread_id)
+                action = "report"
+                if state["status"] == "ready":
+                    action = "deliver"
+                elif (state["active"] and not view["terminal"]
+                      and state["status"] in {"idle", "waiting"}):
+                    action = "end_turn"
                 print(json_text({**view, "progress_url": url, "remote_polling": False,
-                                 "receiver_active": state["active"]}))
+                                 "receiver_active": state["active"], "next_action": action}))
                 return 0
             except Exception:
                 print(json_text({"error": "请在原对话核对订单并重新打开进度页。"}))

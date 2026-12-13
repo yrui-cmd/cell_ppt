@@ -1,4 +1,4 @@
-"""Receive one paid ZIP order. No upload, billing, or desktop messaging capability."""
+"""Receive one paid ZIP order and optionally hand a verified result to its owner."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -11,6 +11,9 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 from zipfile import ZipFile
+
+if __name__ == "__main__":
+    sys.modules.setdefault("client_return", sys.modules[__name__])
 
 import requests
 
@@ -45,12 +48,17 @@ def require(ok, reason="binding"):
 
 
 def bound(root, thread):
+    env = os.environ.get("CODEX_THREAD_ID")
+    require(isinstance(thread, str) and thread.strip() and (not env or thread == env))
+    return _validated_records(root, thread)
+
+
+def _validated_records(root, thread):
     for name in ("order.json", "approval.json", STATE, READY, STOP, "job-progress.json",
                  "receiver.lock", "receiver-start.lock", "job-progress.lock"):
         require(not (root / name).is_symlink())
     order, approval = read(root / "order.json"), read(root / "approval.json")
-    env = os.environ.get("CODEX_THREAD_ID")
-    require(isinstance(thread, str) and thread.strip() and (not env or thread == env)
+    require(isinstance(thread, str) and thread.strip()
             and thread == order.get("thread_id") == approval.get("thread_id")
             and order.get("format") == approval.get("format") == "zip"
             and order.get("mode") == MODE and order.get("billing") == "settled"
@@ -196,7 +204,7 @@ def running(root):
         return True
 
 
-def run(root, order, *, once=False, resume=False):
+def run(root, order, *, once=False, resume=False, notify=False):
     with order_lock(root / "receiver.lock"):
         prior = local(root, order, STATE)
         if resume:
@@ -205,8 +213,11 @@ def run(root, order, *, once=False, resume=False):
             return
         now = time.time()
         deadline = now + LIFETIME if resume else prior.get("deadline", now + LIFETIME)
+        wake = prior.get("wake_state", "unavailable")
+        if wake in {"unavailable", "pending"}:
+            wake = "pending" if notify and not once else "unavailable"
         state = dict(identity(order), pid=os.getpid(), started_at=now, deadline=deadline,
-                     wake_state=prior.get("wake_state", "unavailable"))
+                     wake_state=wake)
         save(root, state, "waiting")
         try:
             guard(root, order, deadline)
@@ -308,9 +319,16 @@ def dispatch(action, root, thread, *, restart=False):
     order = bound(root, thread)
     require(action in ACTIONS)
     if action == "listen":
-        run(root, order, resume=restart)
+        import zip_wake
+        wake = zip_wake.enabled(root, resuming=restart)
+        run(root, order, resume=restart, notify=wake)
+        if wake:
+            zip_wake.notify(root, order)
         return {}
     if action == "status":
+        return summary(root, order)
+    if action == "stop" and local(root, order, STATE).get("status") == "ready":
+        (root / STOP).touch(exist_ok=True)
         return summary(root, order)
     # A foreground check may be streaming the result while it holds the startup lock.
     if action == "stop" and running(root):
@@ -327,6 +345,9 @@ def dispatch(action, root, thread, *, restart=False):
                 if state.get("wake_state") != "acknowledged":
                     state["wake_state"] = "acknowledged"
                     save(root, state, "ready")
+                    if state.get("wake_code"):
+                        from zip_wake import forget
+                        forget(state["wake_code"], root)
         elif prior.get("status") != "ready":
             if action == "stop":
                 (root / STOP).touch()
