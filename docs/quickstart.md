@@ -57,4 +57,4 @@ python -X utf8 scripts/ppt_credentials.py check
 
 ## 遇到问题
 
-在抖音搜索 **`cell_skills`**。截图前请遮住密钥、订单信息和未公开的研究内容。
+在抖音搜索 **`cell_skills`** 联系我，主页有群答疑。截图前请遮住密钥、订单信息和未公开的研究内容。
