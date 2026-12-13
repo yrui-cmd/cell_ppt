@@ -121,6 +121,15 @@ def validate_spec(spec):
     width, height = map(float, ratio)
     check(width > 0 and height > 0 and .25 <= width / height <= 4, "页面比例无效")
     check(isinstance(spec.get("template_notes"), str) and spec["template_notes"].strip(), "必须说明模板选择；不用时写无模板")
+    for reference in spec.get("style_references", []):
+        path = Path(reference["path"])
+        check(path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".pdf"}
+              and nonblank(reference.get("title")), "风格参考须提供实际图片或 PDF 及名称")
+        if path.suffix.lower() == ".pdf":
+            with fitz.open(path) as document:
+                page = reference.get("page")
+                check(not document.needs_pass and type(page) is int and 1 <= page <= len(document),
+                      "PDF 风格参考须指定可读取的实际页码")
     if template := spec.get("template"):
         source = Path(template["path"])
         check(template.get("rendered_from_sha256") == sha(source), "模板预览必须对应当前模板源文件摘要")
@@ -214,7 +223,7 @@ def make_material(path, spec, plan_hash, template_hash):
     index = {"schema": 2, "timing": timing, "page_count": total,
              "plan_sha256": plan_hash, "template_sha256": template_hash,
              "template_id": spec.get("template_id"), "sources": [],
-             "sections": [], "content_pages": []}
+             "sections": [], "content_pages": [], "style_references": []}
     toc = []
     # Embed a Unicode-mapped font so the server can extract the visible count.
     # Built-in china-s renders correctly but lacks ToUnicode for pypdf readers.
@@ -261,13 +270,25 @@ def make_material(path, spec, plan_hash, template_hash):
         write_text(doc, f"PPT 总页数：{total} 页", answers)
         section(doc, "模板")
         write_text(doc, "模板", [f"模板：{template_label}", f"模板编号：{spec.get('template_id') or '无'}",
-                   "以下模板预览仅用于风格参考，不计入 PPT 内容总页数。",
+                   "原生模板代表页用于固定结构。另标为视觉风格参考的图，只用于配色与样式。",
                    f"风格：{design['style']}", f"配色：{design['palette']}"])
         if template := spec.get("template"):
             with fitz.open(template["readable_pdf"]) as rendered:
                 for pick in sorted(template["picks"], key=lambda x: x["page"]):
                     toc.append([2, f"模板源第 {pick['page']} 页：{pick['style']}", len(doc) + 1])
                     doc.insert_pdf(rendered, from_page=pick["page"]-1, to_page=pick["page"]-1)
+        for reference in spec.get("style_references", []):
+            source = Path(reference["path"])
+            page_number = len(doc) + 1
+            toc.append([2, f"视觉风格参考：{reference['title']}", page_number])
+            if source.suffix.lower() == ".pdf":
+                with fitz.open(source) as rendered:
+                    doc.insert_pdf(rendered, from_page=reference["page"]-1, to_page=reference["page"]-1)
+            else:
+                preview = doc.new_page(width=595, height=842)
+                preview.insert_image(fitz.Rect(30, 30, 565, 790), filename=str(source), keep_proportion=True)
+            index["style_references"].append({"title": reference["title"], "page": page_number,
+                                               "source_sha256": sha(source)})
         start = section(doc, "资料")
         index["material_start"] = start
         for i, source in enumerate(spec["sources"], 1):
@@ -393,6 +414,10 @@ def inspect(root, *, legacy=False):
                   and index["content_start"] == sections[3]["first"], "资料与 PPT 内容起始页错误")
             first_text = "".join(doc[0].get_text().split())
             check("模板：" in first_text, "首页须注明模板")
+            style_pages = [ref["page"] for ref in index.get("style_references", [])]
+            check(len(style_pages) == len(set(style_pages)) and
+                  all(type(page) is int and sections[1]["first"] < page <= sections[1]["last"]
+                      for page in style_pages), "风格参考页必须在模板区")
             records = index["content_pages"]
             check(len(records) == pages, "PDF 的 PPT 内容页数错误")
             cursor = index["content_start"]
@@ -447,4 +472,3 @@ if __name__ == "__main__":
     else:
         result = inspect(args.output)
     print(json_text(result))
-

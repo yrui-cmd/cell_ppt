@@ -124,6 +124,12 @@ def main():
     args = parser.parse_args()
     root = args.root.resolve()
     try:
+        if read(root / "order.json").get("format") == "zip":
+            from client_return import execute
+            if args.action not in {"prepare", "check"}:
+                print(json_text({"error": "ZIP 订单只接收成品。"}))
+                return 1
+            return execute("start" if args.action == "prepare" else "check", root, args.thread_id)
         if args.action == 'prepare':
             result = prepare(root, args.thread_id)
         elif args.action == 'bind':

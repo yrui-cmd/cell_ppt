@@ -1,4 +1,4 @@
-"""Quote and confirm an approved handoff against the fixed PPT service."""
+"""Submit an approved ZIP or process an existing single-PDF handoff."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import json
@@ -13,6 +13,10 @@ import uuid
 
 import requests
 
+# Keep a single Client / HTTPFailure identity when this file is the CLI entry.
+if __name__ == "__main__":
+    sys.modules.setdefault("transfer", sys.modules[__name__])
+
 from handoff import MATERIAL, PLAN, TEMPLATE, check, inspect, json_text, sha, slide_count
 from ppt_credentials import API, load as load_credential
 
@@ -23,14 +27,53 @@ FILE_TYPES = {"pptx": "application/vnd.openxmlformats-officedocument.presentatio
               "pdf": "application/pdf"}
 
 
+_LIVE_FILES = {"job-progress.json", "receive-state.json", "return-ready.json", "progress-panel.json"}
+
+
+@contextmanager
+def _snapshot_lock(path):
+    # Windows can reject os.replace while the panel still has the destination open.
+    # Serialize only the short read/replace, never a server request or file download.
+    if os.name != "nt" or path.name not in _LIVE_FILES:
+        yield
+        return
+    from hashlib import sha256
+    import win32event
+    key = sha256(os.path.normcase(str(path.absolute())).encode("utf-8")).hexdigest()
+    mutex = win32event.CreateMutex(None, False, "Local\\cell_ppt_snapshot_" + key)
+    try:
+        if win32event.WaitForSingleObject(mutex, 1500) not in (0, 128):
+            raise TimeoutError("正在更新进度，请稍后再试")
+        try:
+            yield
+        finally:
+            win32event.ReleaseMutex(mutex)
+    finally:
+        mutex.Close()
+
+
 def write(path, data):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json_text(data), encoding="utf-8")
-    tmp.replace(path)
+    check(not path.is_symlink(), "本地记录路径无效")
+    with NamedTemporaryFile(dir=path.parent, prefix=".state-", suffix=".tmp",
+                            delete=False, mode="w", encoding="utf-8") as output:
+        tmp = Path(output.name)
+        try:
+            output.write(json_text(data))
+        except Exception:
+            output.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        with _snapshot_lock(path):
+            tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    with _snapshot_lock(path):
+        data = path.read_text(encoding="utf-8-sig")
+    return json.loads(data)
 
 
 @contextmanager
@@ -46,6 +89,12 @@ def order_lock(path):
         yield
 
 
+class HTTPFailure(ValueError):
+    def __init__(self, route, code):
+        self.status_code = code
+        super().__init__(f"PPT 接口 {route} 返回 HTTP {code}")
+
+
 class Client:
     def __init__(self, session, token):
         self.session, self.token = session, token
@@ -57,7 +106,7 @@ class Client:
         response = self.session.request(method, API + route, headers=headers,
                                         timeout=(10, 120), allow_redirects=False, **payload)
         if not 200 <= response.status_code < 300:
-            raise ValueError(f"PPT 接口 {route} 返回 HTTP {response.status_code}")
+            raise HTTPFailure(route, response.status_code)
         return response.json()
 
     def verify_quote(self, quote, bundle):
@@ -72,14 +121,20 @@ class Client:
                   and quote["files"].get("pptx2", {}).get("page_count", 0) == bundle["template_pages"],
                   "服务器单文件页数不符，未扣费")
 
-    def submit(self, root, approval):
+    def submit(self, root, approval, *, upload_only=False, thread_id=None, recover=False):
         root = Path(root)
+        if approval.get("format") == "zip":
+            from zip_submit import submit_zip
+            check(not upload_only, "ZIP 上传即扣费，需确认页数和扣费后使用 submit。")
+            check(approval == read(root/"approval.json"), "本次授权与原记录不符。")
+            return submit_zip(self, root, thread_id or os.environ.get("CODEX_THREAD_ID"), recover=recover)
+        check(not recover and not (root/"zip-attempt.json").exists(), "请核对原 ZIP 提交记录。")
         state_path = root / "order.json"
         existing = read(state_path) if state_path.exists() else {}
         legacy_order = bool(existing.get("job_id") and "pptx" in existing.get("sha256", {}))
         bundle = inspect(root, legacy=True) if legacy_order else inspect(root)
         check(existing.get("job_id") or bundle.get("upload_format") == "single_pdf",
-              "新订单仅支持单 PDF；请重新生成含 ppt-material-index.json 的交接 PDF，并确认新摘要和额度")
+              "旧版单 PDF 需含交接索引。ZIP 请使用 prepare-zip 和 approve-zip。")
         check(approval.get("approved") is True and approval.get("sha256") == bundle["sha256"]
               and approval.get("credits") == bundle["credits"] and approval.get("thread_id")
               and approval.get("customer_confirmation"), "需要当前文件和额度的客户确认")
@@ -121,7 +176,7 @@ class Client:
             route = f"/jobs/{state['job_id']}"
             status = self.call("GET", route)
             self.verify_quote(status, bundle)
-            if status["status"] == "quoted":
+            if status["status"] == "quoted" and not upload_only:
                 status = self.call("POST", route + "/confirm",
                                    json={"expected_page_credits": bundle["credits"]})
             state["status"] = status["status"]
@@ -214,15 +269,66 @@ def play_elements(client, root, order, reply):
         return state
 
 
+def submit_zip_cli(args):
+    try:
+        check(not (args.root/"order.json").exists(), "已有订单，请直接查询原订单进度和成品。")
+        check(args.action != "upload", "ZIP 上传即扣费，请先确认本版材料和页数，再使用 submit。")
+        check((args.root/"approval.json").is_file(), "请先确认本版 ZIP 和扣费页数。")
+        approval = read(args.root/"approval.json")
+        check(approval.get("format") == "zip", "请核对原 ZIP 订单的确认记录。")
+        with requests.Session() as session:
+            session.trust_env = False
+            order = Client(session, load_credential()).submit(
+                args.root, approval, thread_id=args.thread_id, recover=args.action == "recover-zip")
+        print(json_text({key: order[key] for key in ("format", "verified", "page_count", "billing", "status")}))
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, requests.RequestException) as exc:
+        if type(exc) is ValueError:
+            message = str(exc)
+        elif (args.root/"zip-attempt.json").exists() or (args.root/"order.json").exists():
+            message = "请核对原订单，勿新建订单或重复上传。"
+        else:
+            message = "请检查客户凭据、材料和服务器连接，本次未提交。"
+        print(json_text({"error": message}))
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["submit", "status", "progress", "play-elements"])
+    parser.add_argument("action", choices=["upload", "submit", "recover-zip", "status", "progress", "play-elements", "wait"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--thread-id", default=os.environ.get("CODEX_THREAD_ID"))
     # Legacy flag remains accepted; only an explicit play-elements action starts output.
     parser.add_argument("--play-elements-on-return", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
+        path = args.root / "order.json"
+        if args.action in {"submit", "upload", "recover-zip"}:
+            zip_flow = (args.action == "recover-zip" or (args.root/"zip-attempt.json").exists()
+                        or any(f.is_file() and read(f).get("format") == "zip"
+                               for f in (path, args.root/"pending.json", args.root/"approval.json")))
+            if zip_flow:
+                return submit_zip_cli(args)
+        if path.is_file() and read(path).get("format") == "zip":
+            from client_return import dispatch, execute
+            if args.action in ("wait", "status"):
+                return execute("start" if args.action == "wait" else "status", args.root, args.thread_id)
+            if args.action != "progress":
+                print(json_text({"error": "已有 ZIP 订单，请查看进度或接收成品。"}))
+                return 1
+            try:
+                from progress_panel import live_zip_status, load_order, start
+                # Only the receiver contacts the service. Reuse its lock and pause rules.
+                state = dispatch("start", args.root, args.thread_id)
+                url = start(args.root, thread_id=args.thread_id)
+                view = live_zip_status(args.root, load_order(args.root))
+                print(json_text({**view, "progress_url": url, "remote_polling": False,
+                                 "receiver_active": state["active"]}))
+                return 0
+            except Exception:
+                print(json_text({"error": "请在原对话核对订单并重新打开进度页。"}))
+                return 1
+        check(args.action != "wait", "需要已确认的 ZIP 订单")
         if args.action == "progress":
             from progress_panel import start
             print(json_text({"progress_url": start(args.root),
@@ -231,8 +337,8 @@ def main():
         token = load_credential()
         with requests.Session() as session:
             client = Client(session, token)
-            if args.action == "submit":
-                state = client.submit(args.root, read(args.root / "approval.json"))
+            if args.action in ("upload","submit"):
+                state = client.submit(args.root, read(args.root / "approval.json"), upload_only=args.action=="upload")
             elif args.action == "play-elements":
                 from progress_panel import load_order
                 order = load_order(args.root)
@@ -253,4 +359,3 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

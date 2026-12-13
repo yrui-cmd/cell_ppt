@@ -46,6 +46,28 @@ class ContentPdfTests(unittest.TestCase):
                     self.assertIn('Fig.2h–i',visible)
                     self.assertIn(h.ROLE_LABELS[role],pdf[record['first']-1].get_text())
 
+    def test_style_reference_is_indexed_without_setting_canvas_or_template(self):
+        spec = task()
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            reference = folder/'portrait.pdf'
+            with fitz.open() as doc:
+                page = doc.new_page(width=200, height=400)
+                page.insert_text((20, 50), 'SYNTHETIC PORTRAIT REFERENCE', fontsize=9)
+                doc.save(reference)
+            spec['style_references'] = [{'path':str(reference), 'title':'风格图', 'page':1}]
+            root = folder/'bundle'
+            result = h.build(spec,root)
+            index = result['index']
+            page = index['style_references'][0]['page']
+            self.assertIsNone(index['template_sha256'])
+            self.assertEqual(result['credits'],2)
+            with fitz.open(root/h.MATERIAL) as pdf:
+                self.assertIn('SYNTHETIC PORTRAIT REFERENCE',pdf[page-1].get_text())
+                self.assertLessEqual(page,index['sections'][1]['last'])
+            deck = Presentation(root/h.PLAN)
+            self.assertAlmostEqual(deck.slide_width/deck.slide_height,16/9)
+
     def test_own_figures_are_visible_preserved_and_do_not_add_credits(self):
         spec=task()
         with tempfile.TemporaryDirectory() as directory:

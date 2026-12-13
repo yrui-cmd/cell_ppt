@@ -13,6 +13,8 @@ def load(root, order):
     path = root / STATE
     state = read(path) if path.exists() else {}
     check(not state or state.get("job_id") == order["job_id"], "进度记录属于其他订单")
+    if state and order.get("format") == "zip":
+        check(state.get("thread_id") == order["thread_id"], "进度记录与当前对话不符")
     return state
 
 
@@ -34,6 +36,26 @@ def observe(root, order, reply, now=None):
             if status == "processing":
                 queue.update(position=None, ahead=None)
         state.update(job_id=order["job_id"], status=status, queue=queue, checked_at=now)
+        if order.get("format") == "zip":
+            state["thread_id"] = order["thread_id"]
+            # A queue counter is not a measurement of work on the slides.
+            if status == "queued":
+                state.pop("progress_percent", None)
+            elif "progress_percent" in reply:
+                value = reply["progress_percent"]
+                # Keep only an integer, never arbitrary server content or an ETA.
+                old = state.get("progress_percent")
+                if type(old) is not int or not 0 <= old <= 99:
+                    old = None
+                if status == "processing" and type(value) is int and 0 <= value <= 99:
+                    state["progress_percent"] = max(old or 0,value)
+                elif status == "completed":
+                    state["progress_percent"] = 99
+                else:
+                    state["progress_percent"] = old
+            if queue is not None:
+                state["queue"] = {k: v for k, v in queue.items()
+                                  if k in {"position", "ahead"} and type(v) is int}
         if status == "processing":
             # This API does not promise a server-side start timestamp.
             state.setdefault("processing_started_at_unix", now)

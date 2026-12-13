@@ -90,7 +90,7 @@ def wake(root, state, bridge_factory=bridge_for):
                   "等实际答复后用 transfer.py play-elements 按当前技能的平台展示规则输出；Windows 使用多指针并行和拼音/逐字输入，打开前先隐藏副本内容。演示实现仅内部执行，不向客户播报或写入文件。attention 时只报告具体问题，不输出。"
                   "仅继续本单，不重新上传、不再收费、不创建或恢复定时任务。"
                   "如果用户已要求停止，则保留文件并停止。完成记录必须匹配 job_id/run_id，"
-                  "核验成品和可选录屏后才提供链接并感谢抖音：Cell-skills。")
+                  "核验成品和可选录屏后才提供链接并感谢抖音：cell_skills。")
         state['wake_state'] = 'sending'
         write(root / STATE, state)
         try:
@@ -193,6 +193,11 @@ def main():
     parser.add_argument('--nonce')
     args = parser.parse_args()
     root = args.root.resolve()
+    if read(root / "order.json").get("format") == "zip":
+        from client_return import execute
+        if args.action in {"probe", "worker"}:
+            raise SystemExit("ZIP 订单请使用 start 或 status。")
+        raise SystemExit(execute(args.action, root, args.thread_id))
     bound_order(root, args.thread_id)
     if args.action == 'probe':
         result = probe(args.thread_id)

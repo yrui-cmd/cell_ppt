@@ -8,3 +8,16 @@ config/
 .env
 *.log
 outputs/
+
+# Local orders and delivery files
+orders/
+交付/
+*.zip
+approval.json
+pending.json
+order.json
+zip-attempt.json
+job-progress.json
+receive-state.json
+return-ready.json
+progress-panel.json

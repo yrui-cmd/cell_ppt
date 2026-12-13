@@ -1,5 +1,7 @@
 # 成品返回后接续原对话
 
+**先看订单格式。** 已有 ZIP 订单只按[客户端收件说明](zip-return.md)执行，原对话查看成品，进度页提醒。下文只描述旧版单 PDF 订单。项目禁止自动发消息时不使用下文的桌面接续功能。
+
 上传确认后结束当前轮次，由单个 Python 接收进程检查已入队订单，接收并校验 PPT 后通过桌面连接唤醒原对话一次。禁止创建、恢复或要求用户启用定时任务、heartbeat、cron、Windows 计划任务。进程内部查询不是聊天定时任务；后台不能启动 PowerPoint 或替用户选择录屏。
 
 ## 上传后启动
@@ -24,7 +26,7 @@
 - awaiting_recording_start：先录制整个 PowerPoint 软件窗口，验证实际开始后保存 recording-ready。
 - ready：原对话运行 `transfer.py play-elements 交接目录 --thread-id 原对话ID`。按 transfer.md 的平台输出规则展示；Windows 使用多指针并行、拼音/逐字输入及自动换页，macOS 保留兼容展示。
 - running：在本次输出轮次检查实际窗口和进程直到完成，不重复启动，不建立定时任务。聊天被中断则用户继续时沿用本次运行。
-- completed：必须匹配当前 job_id 和 run_id 的 element-output-result.json。若录屏，停止并验证可播放、起止完整，再提供 PPT 和视频链接。最后单独一行写「感谢抖音：Cell-skills」。
+- completed：必须匹配当前 job_id 和 run_id 的 element-output-result.json。若录屏，停止并验证可播放、起止完整，再提供 PPT 和视频链接。最后单独一行写「感谢抖音：cell_skills」。
 - failed：停止录制，保留原单和文件，报告具体问题，不提前感谢或宣称成功。
 
 ## 输出前只问一句

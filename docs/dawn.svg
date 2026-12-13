@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="324" viewBox="0 0 1360 324" role="img" aria-labelledby="t d">
+  <title id="t">cell_ppt · 学术汇报助手</title>
+  <desc id="d">星光稀落，太阳从群山间升起。一场学术汇报，从讲清一张图开始。</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1=".1" x2="1" y2=".3">
+      <stop stop-color="#101d37"/><stop offset=".36" stop-color="#192c51"/><stop offset=".72" stop-color="#4b658a"/><stop offset="1" stop-color="#a58493"/>
+    </linearGradient>
+    <radialGradient id="sunrise" cx=".77" cy=".72" r=".54" gradientTransform="translate(0 -.72) scale(1 2)">
+      <stop stop-color="#ffdf90"/><stop offset=".18" stop-color="#ffb27f"/><stop offset=".42" stop-color="#ec9290" stop-opacity=".58"/><stop offset=".76" stop-color="#6479ac" stop-opacity=".25"/><stop offset="1" stop-color="#192c51" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hills">
+      <stop stop-color="#152849"/><stop offset=".53" stop-color="#56608a"/><stop offset="1" stop-color="#ae7587"/>
+    </linearGradient>
+    <linearGradient id="near" x2="1" y2="0">
+      <stop stop-color="#0f203c"/><stop offset=".56" stop-color="#223b62"/><stop offset="1" stop-color="#42496b"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fffce2"/><stop offset="1" stop-color="#ffdc91"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1360" height="324" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1360" height="324" fill="url(#sky)"/><rect width="1360" height="324" fill="url(#sunrise)"/>
+    <g fill="#fffada" opacity=".75">
+      <circle cx="75" cy="40" r="1.3"/><circle cx="149" cy="62" r="1"/><circle cx="319" cy="28" r="1.3"/>
+      <circle cx="478" cy="73" r="1.1"/><circle cx="543" cy="103" r="1.8"/><circle cx="502" cy="169" r="1.1"/>
+      <circle cx="623" cy="34" r="1.4"/><circle cx="588" cy="154" r="1.2"/><circle cx="720" cy="121" r="1.4"/>
+      <circle cx="831" cy="48" r="1.6"/><circle cx="795" cy="147" r="1.2"/><circle cx="887" cy="87" r="1.5"/>
+      <circle cx="414" cy="48" r=".9"/><circle cx="1098" cy="32" r="1.3"/><circle cx="1280" cy="54" r="1"/>
+      <path d="M683 62l1.8 7.2L692 71l-7.2 1.8L683 80l-1.8-7.2L674 71l7.2-1.8Z"/>
+    </g>
+    <g fill="none" stroke="#fff1c5" stroke-width="1">
+      <circle cx="1044" cy="188" r="174" opacity=".21"/><circle cx="1044" cy="188" r="127" opacity=".29"/><circle cx="1044" cy="188" r="92" opacity=".43"/>
+    </g>
+    <circle cx="1044" cy="188" r="66" fill="url(#sun)"/>
+    <path fill="#916e88" opacity=".6" d="M535 294L715 191 743 193 843 151 933 187 997 209 1057 192 1099 196 1140 179 1212 159 1252 131 1278 138 1360 108V324H530Z"/>
+    <path fill="url(#hills)" d="M285 324 L583 259 683 229 776 196 804 193 897 218 991 233 1044 226 1129 204 1233 184 1360 145V324Z"/>
+    <path fill="url(#near)" d="M205 324 Q387 305 479 262T683 248T887 274T1097 242T1360 193V324Z"/>
+    <path fill="#112441" d="M0 269Q119 250 284 287T620 289Q778 255 903 302T1192 290L1360 244V324H0Z"/>
+    <path d="M0 306Q143 267 308 305T688 306Q824 286 970 314T1360 282V324H0Z" fill="#0f1a32"/>
+    <g fill="none" stroke="#ffe0a2">
+      <path d="M549 273 C612 277 645 212 701 222S789 244 840 191 951 206 1001 161" stroke-width="2.2" opacity=".8"/>
+      <g fill="#ffda99" stroke="#fff1cc" stroke-width="1.5"><circle cx="577" cy="270" r="3.8"/><circle cx="701" cy="222" r="4"/><circle cx="777" cy="227" r="3.8"/><circle cx="840" cy="191" r="4"/><circle cx="946" cy="185" r="4"/></g>
+    </g>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-size="102" font-weight="700" fill="#fffdfa" letter-spacing="-3">
+      <text x="68" y="161">cell<tspan fill="#ffc478">_</tspan>ppt</text>
+    </g>
+    <text x="74" y="223" font-size="28" letter-spacing="1.6" font-weight="500" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" fill="#f2f5ff">一场学术汇报，从讲清一张图开始。</text>
+  </g>
+</svg>
