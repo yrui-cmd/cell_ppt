@@ -14,6 +14,8 @@ python -m pip install -r requirements.txt
 
 在 Codex 里输入 `$cell_ppt` 选择技能。如果暂时找不到，重启 Codex 后再试。已经用 Git 安装过的用户，在原安装目录执行 `git pull --ff-only`，再更新依赖即可。
 
+更新后请在技能目录重新运行 `python -m pip install -r requirements.txt`。新版在本机检查配图，保留图中的文字和标尺，筛掉纯文字截图。
+
 ## 2. 准备一场汇报
 
 准备好 **PPT 客户端 API 密钥**。在技能目录运行以下命令。密钥在本机终端隐藏输入，请勿发到聊天或 GitHub。

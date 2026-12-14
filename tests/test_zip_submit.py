@@ -10,6 +10,7 @@ from unittest.mock import patch, Mock
 from zipfile import ZipFile
 
 import requests
+import pymupdf as pdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"scripts"))
 import client_return
@@ -25,7 +26,10 @@ def sample(n=4, *, missing=0, declared=4, text="合成汇报"):
         for index in range(1, n+1):
             md += f"## 第 {index:02d} 页　{text}{index}\n"
             if missing != index:
-                archive.writestr(f"4/图表/{index:02d}/01.png", b"test-image")
+                with pdf.open() as doc:
+                    p=doc.new_page(width=240,height=145)
+                    p.draw_polyline([(8,117),(75,40+9*index),(153,92),(231,23)],width=3)
+                    archive.writestr(f"4/图表/{index:02d}/01.png", p.get_pixmap().tobytes("png"))
         archive.writestr("4/PPT制作.md", md)
     return buffer.getvalue()
 

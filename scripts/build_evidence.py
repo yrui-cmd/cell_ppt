@@ -12,9 +12,10 @@ from pathlib import Path
 import pymupdf as pdf
 
 if __package__:
-    from . import page_roles
+    from . import page_roles, panel_quality as quality
 else:
     import page_roles
+    import panel_quality as quality
 
 
 def draw_text(page, rect, value, size):
@@ -31,7 +32,10 @@ def draw_text(page, rect, value, size):
 def place_asset(page, area, item, base):
     path = base / item["file"]
     if path.suffix.lower() != ".pdf":
-        page.insert_image(area, filename=str(path), keep_proportion=True)
+        if item.get("_crop") is not None:
+            page.insert_image(area, stream=item["_crop"], keep_proportion=True)
+        else:
+            page.insert_image(area, filename=str(path), keep_proportion=True)
         return
     with pdf.open(path) as src:
         idx = item["page"] - 1
@@ -59,6 +63,33 @@ def check_assets(page_number, assets):
             raise ValueError(f"第 {page_number} 页的网络素材缺少对应的讲稿句子。")
 
 
+def choose(row, number, item, base):
+    # Alternatives are independent, pre-matched assets, never inherited labels or sources.
+    reasons = []
+    where = f"第 {row['page']} 页第 {number} 项"
+    for k,candidate in enumerate([item, *item.get("alternatives", [])]):
+        original = (candidate.get("clip") or candidate.get("clip_px") or [])
+        if candidate.get("kind") != item["kind"]:
+            raise ValueError(f"{where}的备选项类别需与原项一致。")
+        if candidate is not item:
+            if not all(str(candidate.get(k) or "").strip() for k in ("file","source_id","supports","label")):
+                raise ValueError(f"{where}的备选项须独立标出原件、出处、对应句子和图注。")
+            if (candidate["supports"].strip() not in row["spoken"]
+                    or (item.get("supports") and candidate["supports"].strip()!=item["supports"].strip())):
+                raise ValueError(f"{where}的备选图与原讲稿句子不一致。")
+        try:
+            candidate["_crop"] = quality.inspect_asset(candidate, base)
+            new = candidate.get("clip") or candidate.get("clip_px") or []
+            if k or new != original:
+                row.setdefault("_repairs",[]).append(dict(page=row["page"],item=number,
+                    alternative=k, source_id=candidate.get("source_id",""), original=original, final=new))
+            return candidate
+        except quality.Reject as exc:
+            reasons.append(str(exc))
+    raise quality.Reject(where + "：" + "；".join(dict.fromkeys(reasons)) +
+                         " 请从原件重裁或更换与讲稿匹配的图表，再重新核对。")
+
+
 def build(speech, manifest, output, *, omit_pages=()):
     body = speech.read_text("utf-8-sig")
     headers, roles = page_roles.speech_outline(body, omit_pages)
@@ -66,6 +97,13 @@ def build(speech, manifest, output, *, omit_pages=()):
     n = len(rows)
     if n != len(headers) or [r["page"] for r in rows] != list(range(1, n + 1)):
         raise ValueError("讲稿和配材清单的页码或总页数不一致。")
+    inputs = {speech.resolve(), manifest.resolve()}
+    inputs.update((manifest.parent / a["file"]).resolve()
+                  for r in rows for item in r["assets"]
+                  for a in [item, *item.get("alternatives", [])] if a.get("file"))
+    if output.resolve() in inputs:
+        raise ValueError("输出不能覆盖输入。")
+    problems = []
     for i, (header, row) in enumerate(zip(headers, rows)):
         end = headers[i+1].start() if i+1 < n else len(body)
         row["title"] = page_roles.marked_title(row["title"], roles[i], i + 1)
@@ -76,6 +114,16 @@ def build(speech, manifest, output, *, omit_pages=()):
         if not row["spoken"]:
             raise ValueError(f"第 {i+1} 页缺演讲稿。")
         check_assets(i+1, row["assets"])
+        chosen = []
+        row["_repairs"] = []
+        for j,a in enumerate(row["assets"],1):
+            try:
+                chosen.append(choose(row,j,a,manifest.parent))
+            except quality.Reject as exc:
+                problems.append(str(exc))
+        row["assets"]=chosen
+    if problems:
+        raise quality.Reject("\n".join(problems))
     seen_sources = {}
     seen_files = {}
     for row in rows:
@@ -84,6 +132,8 @@ def build(speech, manifest, output, *, omit_pages=()):
             source = asset.get("source_id", "").strip()
             digest = hashlib.sha256(path.read_bytes()).digest()
             clip = (asset.get("page"), tuple(asset.get("clip", []))) if path.suffix.lower() == ".pdf" else ()
+            if asset.get("_crop") is not None:
+                digest = hashlib.sha256(asset["_crop"]).digest()
             key = (digest, clip)
             previous = seen_sources.get(source) or seen_files.get(key)
             if previous:
@@ -91,10 +141,6 @@ def build(speech, manifest, output, *, omit_pages=()):
             if source:
                 seen_sources[source] = row["page"]
             seen_files[key] = row["page"]
-    inputs = {speech.resolve(), manifest.resolve()}
-    inputs.update((manifest.parent / a["file"]).resolve() for r in rows for a in r["assets"])
-    if output.resolve() in inputs:
-        raise ValueError("输出不能覆盖输入。")
     with pdf.open() as doc:
         for row in rows:
             assets = row["assets"]
@@ -122,7 +168,8 @@ def build(speech, manifest, output, *, omit_pages=()):
                 left = 32 + (j % cols) * 906 / cols
                 right = left + 906 / cols - 12
                 place_asset(page, pdf.Rect(left,y,right,y+195), item, manifest.parent)
-                caption = html.escape(item["label"]).replace("\n", "<br>")
+                prefix = "表格｜" if item["kind"] == "table" else ""
+                caption = html.escape(prefix + item["label"]).replace("\n", "<br>")
                 remaining, _ = page.insert_htmlbox(
                     pdf.Rect(left, y+198, right, y+243), caption,
                     css="* {font-family:sans-serif; font-size:12pt; line-height:1.12;color:#234142}",
@@ -144,6 +191,7 @@ def build(speech, manifest, output, *, omit_pages=()):
                 if len(result)!=n:
                     raise ValueError("生成的 PDF 页数有误。")
             os.replace(tmp,output)
+            return [entry for row in rows for entry in row["_repairs"]]
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -154,4 +202,6 @@ if __name__ == "__main__":
         parser.add_argument(arg,type=Path)
     page_roles.add_page_options(parser)
     args = parser.parse_args()
-    build(args.speech,args.manifest,args.output,omit_pages=args.omit_page)
+    changes=build(args.speech,args.manifest,args.output,omit_pages=args.omit_page)
+    if changes:
+        print(json.dumps({"复核替换和裁剪": changes},ensure_ascii=False))

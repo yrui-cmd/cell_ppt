@@ -72,8 +72,10 @@ class PageRoles(unittest.TestCase):
                     for j in range(6):
                         src=root/f"{i}-{j}.png"
                         pix=pdf.Pixmap(pdf.csRGB,pdf.IRect(0,0,80,50),False)
-                        pix.clear_with(15*i+j)
-                        pix.set_pixel(7,7,(200,120,25))
+                        # Actual synthetic bar charts, not blank image placeholders.
+                        pix.clear_with(255)
+                        for left,height in ((8,12+i),(31,21+j),(54,36-j)):
+                            pix.set_rect(pdf.IRect(left,44-height,left+14,44),(24,98,154))
                         pix.save(src)
                         assets.append(dict(kind="figure",file=src.name,label=f"示例 {i}-{j}"))
                     pages.append(dict(page=i,title="示例主题",assets=assets))

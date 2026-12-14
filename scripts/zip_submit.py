@@ -55,7 +55,7 @@ def _entries(z):
     return {k[len(base):]: v for k, v in entries.items() if k != base}
 
 
-def inspect_archive(data):
+def inspect_archive(data, *, review_images=False):
     check(0 < len(data) < ZIP_LIMIT, "材料 ZIP 必须小于 10 MB。")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -85,6 +85,12 @@ def inspect_archive(data):
                     if not item.is_dir():
                         check(len(parts) == 3 and suffix in IMAGES and item.file_size > 0,
                               f"请检查第 {number} 页的图表文件。")
+                        if review_images:
+                            if __package__:
+                                from .panel_quality import checked_image
+                            else:
+                                from panel_quality import checked_image
+                            checked_image(z.read(item), None, f"提交包第 {number} 页第 {figures[number]+1} 项")
                         figures[number] += 1
                 elif not item.is_dir() and parts not in {("页数.txt",), ("PPT制作.md",)}:
                     check(category in {"模板", "原始材料"} and len(parts) >= 2
@@ -101,11 +107,11 @@ def inspect_archive(data):
         raise ValueError("材料 ZIP 损坏或文字编码有误。") from exc
 
 
-def snapshot(path):
+def snapshot(path, *, review_images=False):
     check(not path.is_symlink() and path.is_file(), "请指定实际的材料 ZIP 文件。")
     with path.open("rb") as stream:
         data = stream.read(ZIP_LIMIT)
-    pages = inspect_archive(data)
+    pages = inspect_archive(data, review_images=review_images)
     n = len(pages)
     check(path.name == f"{n}.zip", f"请按实际总页数将文件命名为 {n}.zip。")
     check(all(pages), "请补齐 PPT制作.md 中每个页码后面的页面安排。")
@@ -128,7 +134,9 @@ def prepare(root, archive, thread):
     else:
         check(not (root/"approval.json").exists(), "目录中已有其他授权，不能覆盖。")
     (root/"approval.json").unlink(missing_ok=True)
-    record, _ = snapshot(archive)
+    # Check actual archive pixels before presenting the order for approval.
+    # Later approval/submit binds these exact bytes by SHA-256, including retries.
+    record, _ = snapshot(archive, review_images=True)
     record.update(thread_id=thread, version_id=uuid.uuid4().hex)
     write(root/"pending.json", record)
     n = record["credits"]

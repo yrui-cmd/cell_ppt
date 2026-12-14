@@ -13,9 +13,10 @@ from urllib.parse import quote
 import pymupdf as pdf
 
 if __package__:
-    from . import page_roles
+    from . import page_roles, panel_quality as quality
 else:
     import page_roles
+    import panel_quality as quality
 
 
 def section_ranges(book):
@@ -42,11 +43,15 @@ def section_pdf(book, span, path):
             raise ValueError(f"{path.name} 页数核对失败。")
 
 
-def cell_image(book,page,rect,images):
+def _extract_cell(book,page,rect,images):
     matches = [i for i in images if rect.contains(pdf.Rect(i["bbox"]).tl + (0.1,0.1))
                and rect.contains(pdf.Rect(i["bbox"]).br - (0.1,0.1))]
-    drawings = [d for d in page.get_drawings() if rect.intersects(d["rect"])]
-    if len(matches)==1 and matches[0]["xref"] and not drawings:
+    drawings = [d for d in page.get_drawings() if rect.intersects(d["rect"] + (-.1, -.1, .1, .1))]
+    # A raster under a text/vector overlay is not the complete panel.
+    overlapping = [i for i in images if rect.intersects(pdf.Rect(i["bbox"]))]
+    if (len(matches)==len(overlapping)==1 and matches[0]["xref"] and not drawings
+            and not page.get_textbox(rect).strip() and matches[0]["transform"][0] > 0
+            and matches[0]["transform"][3] > 0 and not any(matches[0]["transform"][1:3])):
         item = book.extract_image(matches[0]["xref"])
         if not item.get("smask"):
             return item["ext"],item["image"]
@@ -59,6 +64,16 @@ def cell_image(book,page,rect,images):
     if pix.is_unicolor:
         raise ValueError(f"PDF 第 {page.number+1} 页有图注但对应区域为空。")
     return "png",pix.tobytes("png")
+
+
+def cell_image(book,page,rect,images,kind=None,number=1):
+    ext,blob = _extract_cell(book,page,rect,images)
+    if (kind is None and page.get_textbox(rect).strip()
+            and not any(rect.intersects(pdf.Rect(i["bbox"])) for i in images)
+            and not any(rect.intersects(d["rect"] + (-.1, -.1, .1, .1)) for d in page.get_drawings())):
+        kind="native_text"
+    quality.checked_image(blob,kind,f"PDF 第 {page.number+1} 页第 {number} 项")
+    return ext,blob
 
 
 def export_page(book,page,num,total,root):
@@ -90,7 +105,8 @@ def export_page(book,page,num,total,root):
             if not label:
                 continue
             rect = pdf.Rect(x-.1,y-.1,x+290.1,y+195.1)
-            ext,blob = cell_image(book,page,rect,images)
+            kind="table" if label.startswith("表格｜") else None
+            ext,blob = cell_image(book,page,rect,images,kind,units+1)
             units+=1
             path=folder/f'{units:02d}.{ext}'
             path.write_bytes(blob)
