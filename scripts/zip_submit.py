@@ -72,12 +72,19 @@ def inspect_archive(data, *, review_images=False):
             brief = text("PPT制作.md", 2 * 1024**2)
             figures = {}
             spellings = {}
+            rejected = []
+            if review_images:
+                if __package__:
+                    from .panel_quality import Reject, checked_image
+                else:
+                    from panel_quality import Reject, checked_image
             for parts, item in items.items():
                 category = parts[0]
                 suffix = PurePosixPath(parts[-1]).suffix.lower()
                 if category == "图表" and len(parts) > 1:
                     label = parts[1]
-                    check(re.fullmatch("[0-9]{1,3}", label) and 1 <= int(label) <= n
+                    check((len(parts) == 2 if item.is_dir() else len(parts) == 3)
+                          and re.fullmatch("[0-9]{1,3}", label) and 1 <= int(label) <= n
                           and spellings.setdefault(int(label), label) == label,
                           "图表文件夹编号不连续、重复或超出总页数。")
                     number = int(label)
@@ -85,17 +92,28 @@ def inspect_archive(data, *, review_images=False):
                     if not item.is_dir():
                         check(len(parts) == 3 and suffix in IMAGES and item.file_size > 0,
                               f"请检查第 {number} 页的图表文件。")
-                        if review_images:
-                            if __package__:
-                                from .panel_quality import checked_image
-                            else:
-                                from panel_quality import checked_image
-                            checked_image(z.read(item), None, f"提交包第 {number} 页第 {figures[number]+1} 项")
                         figures[number] += 1
+                        check(figures[number] <= 20, f"第 {number} 页超过 20 个图表。")
+                        if review_images:
+                            try:
+                                checked_image(z.read(item), None, f"提交包第 {number} 页第 {figures[number]} 项")
+                            except Reject as exc:
+                                rejected.append((number, str(exc)))
                 elif not item.is_dir() and parts not in {("页数.txt",), ("PPT制作.md",)}:
                     check(category in {"模板", "原始材料"} and len(parts) >= 2
                           and suffix in SOURCES and item.file_size, "ZIP 中有不支持的材料或多余文件。")
-            check(len(figures) == n and all(figures.values()), "页数.txt 与连续非空的图表目录数量不符。")
+            check(len(figures) == n, "页数.txt 与连续编号的图表目录数量不符。")
+            if rejected:
+                affected = "、".join(map(str, sorted({i for i,_ in rejected})))
+                raise Reject(f"{rejected[0][1]} 共 {len(rejected)} 项未通过，涉及第 {affected} 页。"
+                             "请从原件重选或移除这些项，重新打包。未上传。")
+            # A local evidence ZIP may deliberately contain speech-only pages.
+            # The current receiving service rejects empty folders. Surface the
+            # incompatibility before consent, without creating placeholder art.
+            if review_images:
+                empty = "、".join(str(i) for i in sorted(figures) if not figures[i])
+                check(not empty, f"第 {empty} 页没有可用图表。当前接收端不支持空图目录，"
+                                 "本地材料已保留，未上传。请勿添加占位图。")
             headings = re.findall(r"(?m)^##[ \t]+第[ \t　]*(\d{1,3})[ \t　]*页([^\r\n]*)", brief)
             check([int(i) for i, _ in headings] == list(range(1, n + 1)),
                   "PPT制作.md 的页码与页数.txt 不一致。")
@@ -236,6 +254,10 @@ def submit_zip(client, root, thread, *, recover=False):
         check(not path.is_symlink(), "提交记录路径异常。")
         retry = path.exists()
         check(retry == recover, UNCERTAIN if retry else "没有待恢复的 ZIP 提交记录。")
+        if not retry:
+            # A pending approval may predate the current image checks. Always
+            # review its exact bytes before the first POST, never on recovery.
+            inspect_archive(data, review_images=True)
         attempt = read(path) if retry else {"idempotency_key": uuid.uuid4().hex}
         key = attempt["idempotency_key"]
         check(isinstance(key, str) and JOB_ID.fullmatch(key), "原订单标识异常。")

@@ -51,8 +51,10 @@ def place_asset(page, area, item, base):
 
 
 def check_assets(page_number, assets):
-    if not 6 <= len(assets) <= 20:
-        raise ValueError(f"第 {page_number} 页有 {len(assets)} 个图表，每页须有 6–20 个。")
+    if not isinstance(assets, list):
+        raise ValueError(f"第 {page_number} 页的图表须为列表。没有图表时请写 []。")
+    if len(assets) > 20:
+        raise ValueError(f"第 {page_number} 页有 {len(assets)} 个图表，每页最多 20 个。")
     kinds = [a.get("kind") for a in assets]
     if any(kind not in ("figure", "table") for kind in kinds):
         raise ValueError(f"请标明第 {page_number} 页每个图表的 kind：figure 或 table。")
@@ -66,6 +68,7 @@ def check_assets(page_number, assets):
 def choose(row, number, item, base):
     # Alternatives are independent, pre-matched assets, never inherited labels or sources.
     reasons = []
+    only_decoration = True
     where = f"第 {row['page']} 页第 {number} 项"
     for k,candidate in enumerate([item, *item.get("alternatives", [])]):
         original = (candidate.get("clip") or candidate.get("clip_px") or [])
@@ -85,7 +88,12 @@ def choose(row, number, item, base):
                     alternative=k, source_id=candidate.get("source_id",""), original=original, final=new))
             return candidate
         except quality.Reject as exc:
+            only_decoration &= isinstance(exc, quality.Decoration)
             reasons.append(str(exc))
+    if only_decoration:
+        row.setdefault("_repairs", []).append(dict(page=row["page"], item=number,
+            source_id=item.get("source_id",""), excluded="装饰框或进度条，已保留讲稿"))
+        return None
     raise quality.Reject(where + "：" + "；".join(dict.fromkeys(reasons)) +
                          " 请从原件重裁或更换与讲稿匹配的图表，再重新核对。")
 
@@ -118,7 +126,9 @@ def build(speech, manifest, output, *, omit_pages=()):
         row["_repairs"] = []
         for j,a in enumerate(row["assets"],1):
             try:
-                chosen.append(choose(row,j,a,manifest.parent))
+                candidate = choose(row,j,a,manifest.parent)
+                if candidate is not None:
+                    chosen.append(candidate)
             except quality.Reject as exc:
                 problems.append(str(exc))
         row["assets"]=chosen
@@ -150,8 +160,11 @@ def build(speech, manifest, output, *, omit_pages=()):
             bands = math.ceil(len(assets) / cols)
             # Grow the sheet for longer speeches or larger evidence collections.
             top = max(300, 115 + math.ceil(len(row["spoken"]) / 45) * 25 + 12 * row["spoken"].count("\n"))
-            width, height = 960, top + 56 + max(1, bands) * 245
+            width, height = 960, top + 56 + bands * 245
             page = doc.new_page(width=width, height=height)
+            # The ZIP reader needs to distinguish one wide panel from two or
+            # three adjacent panels. Store no source paths or customer text.
+            doc.xref_set_key(page.xref, "CellPptPanelCount", str(len(assets)))
             page.draw_rect(pdf.Rect(0, 0, width, 6), fill=(0.08, .36, .36), overlay=False)
             draw_text(page, pdf.Rect(32,20,840,67), row["title"], 27)
             draw_text(page, pdf.Rect(844,25,950,68), f"{row['page']} / {n}", 15)
@@ -204,4 +217,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     changes=build(args.speech,args.manifest,args.output,omit_pages=args.omit_page)
     if changes:
-        print(json.dumps({"复核替换和裁剪": changes},ensure_ascii=False))
+        print(json.dumps({"选图检查记录": changes},ensure_ascii=False))

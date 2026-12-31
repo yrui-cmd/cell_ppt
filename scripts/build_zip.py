@@ -78,8 +78,18 @@ def cell_image(book,page,rect,images,kind=None,number=1):
 
 def export_page(book,page,num,total,root):
     blocks = page.get_text("blocks")
+    type_name, count = book.xref_get_key(page.xref, "CellPptPanelCount")
+    if type_name != "null" and (type_name != "int" or not count.isdecimal() or int(count)>20):
+        raise ValueError(f"PDF 第 {num} 页的配图数量标记有误。")
+    expected = None if type_name == "null" else int(count)
+    # Older PDFs always used three columns. New pages can contain one
+    # wide panel, two columns (including a 2 x 2 grid) or no panel at all.
+    cols = 3 if expected is None else 2 if expected == 4 else min(3,expected) or 1
     rules = [d["rect"].y0 for d in page.get_drawings()
              if d["rect"].height<1 and d["rect"].width>page.rect.width*.8]
+    if expected is not None:
+        divider = page.rect.height - 56 - ((expected + cols - 1)//cols)*245
+        rules = [y for y in rules if abs(y-divider)<0.5]
     if len(rules)!=1:
         raise ValueError(f"PDF 第 {page.number+1} 页无法定位口播和图表的分界。")
     top = rules[0]
@@ -88,7 +98,6 @@ def export_page(book,page,num,total,root):
     speech = [b[4].strip().replace("\n","") for b in blocks if 65<b[1]<top and b[6]==0]
     if not speech or not header or re.sub(r"\s+","",folio)!=f"{num}/{total}":
         raise ValueError(f"PDF 第 {page.number+1} 页的讲稿或页码异常。")
-    # The fourth-step writer uses 3 columns for all supported 6–20 asset pages.
     bands = round((page.rect.height-top-56)/245)
     folder = root/'图表'/f'{num:02d}'
     folder.mkdir(parents=True)
@@ -97,15 +106,18 @@ def export_page(book,page,num,total,root):
     links = [l for l in page.get_links() if l.get("uri")]
     used = 0
     units = 0
+    tables = 0
     for band in range(bands):
         y = top+14+band*245
-        for col in range(3):
-            x = 32+302*col
-            label = page.get_textbox(pdf.Rect(x,y+196,x+290,y+245)).strip()
+        for col in range(cols):
+            x = 32+906*col/cols
+            right = x+906/cols-12
+            label = page.get_textbox(pdf.Rect(x,y+196,right,y+245)).strip()
             if not label:
                 continue
-            rect = pdf.Rect(x-.1,y-.1,x+290.1,y+195.1)
+            rect = pdf.Rect(x-.1,y-.1,right+.1,y+195.1)
             kind="table" if label.startswith("表格｜") else None
+            tables += int(kind=="table")
             ext,blob = cell_image(book,page,rect,images,kind,units+1)
             units+=1
             path=folder/f'{units:02d}.{ext}'
@@ -113,11 +125,13 @@ def export_page(book,page,num,total,root):
             text=' '.join(label.splitlines()).replace('[','\\[').replace(']','\\]')
             line=f'- [{text}](<{path.relative_to(root).as_posix()}>)'
             for link in links:
-                if link["from"].contains(pdf.Point(x+145,y+100)):
+                if link["from"].contains(pdf.Point((x+right)/2,y+100)):
                     line+=f' · [原始出处](<{link["uri"]}>)'
                     used+=1
             md.append(line)
-    if not 6<=units<=20 or used!=len(links):
+    if (units>20 or tables>1 or used!=len(links) or
+            (expected is not None and units!=expected) or
+            (expected is None and not units and (bands>0 or images))):
         raise ValueError(f"第 {num} 页图表数量或外部链接核对失败。")
     citation=page.get_textbox(pdf.Rect(28,page.rect.height-44,940,page.rect.height)).strip()
     if citation:
@@ -131,9 +145,8 @@ def count_page_folders(root, expected):
     wanted = {f"{i:02d}" for i in range(1, expected + 1)}
     missing = sorted(wanted - folders.keys())
     extra = sorted(folders.keys() - wanted)
-    empty = sorted(k for k,p in folders.items() if not any(f.is_file() for f in p.iterdir()))
     problems = []
-    for label, names in [("缺少", missing), ("多出", extra), ("为空", empty)]:
+    for label, names in [("缺少", missing), ("多出", extra)]:
         if names:
             problems.append(f"{label}：{', '.join(names)}")
     if problems:
@@ -367,6 +380,9 @@ def _build_limited_archive(root, archive, source_plan=None):
             raise ValueError("压缩后的分图链接与文件不一致。")
         if len(panels) != sum(p.is_file() for p in (root/'图表').rglob('*')):
             raise ValueError("压缩过程中图表数量发生变化。")
+        if any(folder.relative_to(root.parent).as_posix()+'/' not in names
+               for folder in (root/'图表').iterdir() if folder.is_dir()):
+            raise ValueError("压缩后缺少分页图表目录。")
         for subdir in ('原始材料', '模板'):
             for entry in (root/subdir).rglob('*'):
                 if entry.is_file() and entry.relative_to(root.parent).as_posix() not in names:

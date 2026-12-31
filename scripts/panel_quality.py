@@ -12,6 +12,10 @@ class Reject(ValueError):
     """A candidate needs a different crop or a different source."""
 
 
+class Decoration(Reject):
+    """A rule or a progress card cannot serve as a standalone figure."""
+
+
 @lru_cache(maxsize=1)
 def libs():
     try:
@@ -57,6 +61,110 @@ def _aligned(boxes):
     return False
 
 
+def _strip_card(rgb, *, padded=True):
+    """Detect a frame or a progress display, independent of color and label text.
+
+    Work before OCR. A repeated row of labels on this type of card otherwise
+    looks like a table, and a decorative bar can look like a chart component.
+    """
+    cv, np, _, _ = libs()
+    h, w = rgb.shape[:2]
+    if min(h, w) < 22:
+        return False
+    if padded:
+        # Some PDFs export a dark card on a white page. Measure the inside
+        # of a solid rectangular surround without changing the source file.
+        outer = np.median(np.concatenate((rgb[0],rgb[-1],rgb[:,0],rgb[:,-1])), axis=0)
+        margin = cv.inRange(rgb, tuple(np.maximum(0, outer - 24)), tuple(np.minimum(255, outer + 24)))
+        x,y,a,b = cv.boundingRect(255-margin)
+        if (x>2 and y>2 and w-x-a>2 and h-y-b>2 and a>=w*.4 and b>=h*.35
+                and cv.countNonZero(margin[y:y+b,x:x+a]) < .15*a*b):
+            return _strip_card(rgb[y+2:y+b-2,x+2:x+a-2], padded=False)
+    bg = np.median(rgb[::4, ::4], axis=(0, 1))
+    flat = cv.inRange(rgb, tuple(np.maximum(0, bg - 20)), tuple(np.minimum(255, bg + 20)))
+    if cv.countNonZero(flat) < 0.67 * w * h:
+        return False
+    ink = 255 - flat
+
+    def runs(rows, cols):
+        kernel = np.ones((rows, cols), np.uint8)
+        opened = cv.morphologyEx(ink, cv.MORPH_OPEN, kernel)
+        return [tuple(int(v) for v in s[:4]) for s in cv.connectedComponentsWithStats(opened)[2][1:]
+                if s[2] >= cols and s[3] >= rows]
+
+    across = runs(1, max(12, round(0.075 * w)))
+    if not across:
+        return False
+    upright = runs(max(10, round(0.19 * h)), 1)
+    # Preserve axes, grid lines, vertical columns and structural connectors.
+    # Two sides of an enclosing frame are not a chart axis.
+    frames = []
+    for x, y, a, b in upright:
+        if not (x < 0.18 * w or x + a > 0.82 * w) or a > 0.095 * w:
+            return False
+        if not any(abs(u-x) > 0.62*w and abs(v-y) < 0.05*h and abs(d-b) < 0.08*h
+                   for u, v, c, d in upright):
+            return False
+        frames.append((y, y+b))
+    bands = []
+    edge_rule = False
+    rest = ink.copy()
+    pad = max(2, round(0.009 * h))
+    for x, y, a, b in upright:
+        rest[max(0,y-pad):y+b+pad, max(0,x-pad):x+a+pad] = 0
+    for x, y, a, b in across:
+        if b > 0.17*h or a < 2.4*b:
+            return False
+        centre = y + 0.5*b
+        at_edge = (centre < 0.13*h or centre > 0.92*h or
+                   any(min(abs(centre-top),abs(centre-bottom)) <= max(3,0.03*h) for top,bottom in frames))
+        if at_edge and a > 0.58*w:
+            edge_rule = True
+        elif a >= 0.14*w or b >= 0.025*h:
+            bands.append((x,y,a,b))
+        rest[max(0,y-pad):y+b+pad, max(0,x-pad):x+a+pad] = 0
+    if not bands and not (frames or edge_rule):
+        return False
+    # A scale bar on a photograph, a curve crossing a line or a multi-node
+    # process diagram must not be mistaken for a progress indicator.
+    if cv.countNonZero(rest) > 0.135*w*h:
+        return False
+    for x,y,a,b,area in cv.connectedComponentsWithStats(rest)[2][1:]:
+        if b >= 0.13*h or (a >= 0.105*w and b >= 0.045*h):
+            return False
+    if not bands:
+        return bool(frames or edge_rule)
+    centres = [y + b/2 for x,y,a,b in bands]
+    if max(centres)-min(centres) < 0.14*h:
+        # A timeline or an annotated axis has separated ticks emerging
+        # from the same baseline. Do not count the surrounding frame.
+        x,y,a,b = max(bands, key=lambda r:r[2])
+        if b < 0.035*h:
+            ticks = [u for u,v,c,d in runs(max(8,round(0.075*h)),1)
+                     if x-pad <= u <= x+a+pad and v <= y+b+pad and v+d >= y-pad
+                     and d < 0.5*h and c < 0.07*w]
+            if len(ticks)>=2 and max(ticks)-min(ticks) > 0.2*a:
+                return False
+        return max(a for x,y,a,b in bands) >= 0.12*w
+    bars = [(x,y,a,b) for x,y,a,b in bands if b >= max(3,0.018*h)]
+    if not bars or len(bars)>6:
+        return False
+    # Distinguish repeated progress tracks from bars on one shared scale.
+    def resting_on_rule(bar):
+        x,y,a,b=bar
+        return any(d < b*0.45 and c >= a*0.94 and abs(x-u) <= 0.075*w
+                   and -pad <= v-(y+b) <= 0.05*h for u,v,c,d in bands)
+    if all(resting_on_rule(bar) for bar in bars):
+        return True
+    if edge_rule and len(bars)>=2 and any(resting_on_rule(bar) for bar in bars):
+        # On a small thumbnail the antialiased track can touch its fill.
+        return max(x for x,y,a,b in bars)-min(x for x,y,a,b in bars) < 0.04*w
+    # Range cards use equally long thick tracks with tiny colored markers.
+    return (edge_rule and len(bars)<=3 and all(b>=0.055*h for x,y,a,b in bars)
+            and max(a for x,y,a,b in bars)-min(a for x,y,a,b in bars)<0.055*w
+            and max(x for x,y,a,b in bars)-min(x for x,y,a,b in bars)<0.04*w)
+
+
 def _classify(rgb, kind):
     cv, np, _, detector = libs()
     h, w = rgb.shape[:2]
@@ -70,6 +178,8 @@ def _classify(rgb, kind):
     h, w = rgb.shape[:2]
     if min(h, w) < 4:
         raise Reject("画面过窄，可能只截到边线。")
+    if _strip_card(rgb):
+        raise Decoration("画面只有边框、横条或进度卡。请保留讲稿里的数字，换用原图或原表。")
     edges = cv.Canny(cv.GaussianBlur(rgb, (3, 3), 0), 25, 75)
     if cv.countNonZero(edges) < 12:
         raise Reject("未检测到有效图形，请换用清晰原图。")
@@ -171,7 +281,7 @@ def checked_image(data, kind, where):
     try:
         check_image(data, kind)
     except Reject as exc:
-        raise Reject(f"{where}：{exc}") from None
+        raise type(exc)(f"{where}：{exc}") from None
 
 
 def _gutter(line, i, size):
